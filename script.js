@@ -9,10 +9,19 @@ const translations = {
 "Contact Us":"Contáctanos","We’re here to help plan your transportation and Punta Cana experience.":"Estamos aquí para ayudarte a planificar tu transporte y tu experiencia en Punta Cana.","Main:":"Principal:","Cell:":"Celular:","Email:":"Correo:","Location:":"Ubicación:","Punta Cana, Dominican Republic":"Punta Cana, República Dominicana","Book a Reservation":"Reservar","Send Us a Message":"Envíanos un Mensaje","For fastest service, email us directly.":"Para una atención más rápida, escríbenos directamente por correo.","Email Stellar Routes":"Enviar Correo a Stellar Routes",
 "Reservations":"Reservas","Book Your Journey":"Reserva Tu Viaje","Send your transportation or excursion request to our team.":"Envía a nuestro equipo tu solicitud de transporte o excursión.","Reservation Request":"Solicitud de Reserva","Service":"Servicio","Private Transportation":"Transporte Privado","Excursion":"Excursión","Corporate / VIP":"Corporativo / VIP","Accessible Transportation":"Transporte Accesible","Wedding / Event":"Boda / Evento","Trip":"Viaje","One Way":"Solo Ida","Round Trip":"Ida y Vuelta","Pickup Location":"Lugar de Recogida","Drop-off Location":"Destino","Pickup Date":"Fecha de Recogida","Pickup Time":"Hora de Recogida","Passengers":"Pasajeros","Flight Number":"Número de Vuelo","Name":"Nombre","Email":"Correo Electrónico","Mobile / WhatsApp":"Móvil / WhatsApp","Accessibility / Child Seat":"Accesibilidad / Silla Infantil","Special Requests":"Solicitudes Especiales","Request Reservation →":"Solicitar Reserva →","Submitting opens your email application with the reservation details addressed to info@StellarRoutes.com. We can switch this to direct server-side delivery once the mailbox/form service is connected.":"Al enviar, se abrirá tu aplicación de correo con los detalles de la reserva dirigidos a info@StellarRoutes.com. Podremos cambiarlo a envío directo cuando se conecte el servicio del formulario.","Need help now?":"¿Necesitas ayuda ahora?","Punta Cana • Dominican Republic":"Punta Cana • República Dominicana"
 };
+
+// Reservation-specific bilingual wording; the existing site translations remain intact.
+if(document.querySelector("#reservationForm")) Object.assign(translations,{
+ "Phone / WhatsApp":"Teléfono / WhatsApp",
+ "Group Transportation":"Transporte para Grupos",
+ "I agree that Stellar Routes may use the information I provide to process and respond to this transportation request.":"Acepto que Stellar Routes utilice la información que proporciono para procesar y responder a esta solicitud de transporte.",
+ "Your request will be sent securely to the Stellar Routes team. We will review your trip details and contact you to confirm availability and provide your quote.":"Tu solicitud se enviará de forma segura al equipo de Stellar Routes. Revisaremos los detalles de tu viaje y te contactaremos para confirmar la disponibilidad y proporcionar tu cotización."
+});
 const placeholderTranslations={"✈ Pickup Location":"✈ Lugar de Recogida","📍 Drop-off Location":"📍 Destino","Flight Number":"Número de Vuelo","Name":"Nombre","Email":"Correo Electrónico","Mobile / WhatsApp":"Móvil / WhatsApp","Accessibility / Child Seat":"Accesibilidad / Silla Infantil","Special Requests":"Solicitudes Especiales"};
 function translatePage(lang){
  document.documentElement.lang=lang==='es'?'es':'en';
  document.querySelectorAll('body *:not(script):not(style)').forEach(el=>{
+   if(el.closest('#reservationCaptcha, #formStatus')) return;
    if(el.children.length===0){
      if(!el.dataset.enText) el.dataset.enText=el.textContent;
      const en=el.dataset.enText.trim();
@@ -42,33 +51,68 @@ document.addEventListener('DOMContentLoaded',()=>{
  mini.addEventListener('submit',e=>{e.preventDefault();const p=new URLSearchParams(new FormData(mini));p.set('request_type','Quote');location.href='reservation.html?'+p.toString()});
 }
  const form=document.querySelector('#reservationForm');if(form){
-   const p=new URLSearchParams(location.search);p.forEach((v,k)=>{const el=form.elements[k];if(el)el.value=v});
+   const p=new URLSearchParams(location.search);
+   const fields=['service','trip','pickup','dropoff','date','time','passengers','flight','name','email','phone','accessibility','notes'];
+   // Only legitimate customer fields can be prefilled; never credentials, consent or security fields.
+   for(const k of fields){if(p.has(k))form.elements[k].value=p.get(k);}
+   const requestType=p.get('request_type')==='Quote'?'Quote':'Reservation';
+   form.elements.request_type.value=requestType;
+   form.elements.request_type.defaultValue=requestType;
    const status=document.querySelector('#formStatus');
+   const btn=form.querySelector('button[type="submit"]');
+   const endpoint='https://qphuyxhnilypcfwnevew.supabase.co/functions/v1/website-reservation-intake';
+   let pendingId=null,pendingFingerprint=null,busy=false;
+   function currentLang(){return document.documentElement.lang==='es'?'es':'en';}
+   function message(text,kind){status.className='form-status '+kind;status.textContent=text;status.scrollIntoView({behavior:'smooth',block:'center'});}
+   function resetCaptcha(){try{window.turnstile?.reset();}catch{}}
    form.addEventListener('submit',async e=>{
      e.preventDefault();
-     const btn=form.querySelector('button[type="submit"]');
-     const lang=localStorage.getItem('stellarLang')||'en';
-     const original=btn.textContent;
-     btn.disabled=true;btn.textContent=lang==='es'?'Enviando…':'Sending…';
-     status.className='form-status';status.textContent='';
+     if(busy)return;
+     const lang=currentLang();
+     const d=new FormData(form);
+     const token=d.get('cf-turnstile-response');
+     if(typeof token!=='string'||!token){message(lang==='es'?'Completa la verificación de seguridad antes de enviar.':'Please complete the security verification before submitting.','error');return;}
+     if(d.get('botcheck')){message(lang==='es'?'No se pudo enviar la solicitud.':'Unable to submit the request.','error');resetCaptcha();return;}
+     busy=true;btn.disabled=true;btn.textContent=lang==='es'?'Enviando…':'Sending…';status.textContent='';status.className='form-status';
+     let savedRef=null;
      try{
-       const d=new FormData(form);
-       const ref='SR-'+new Date().toISOString().slice(2,10).replaceAll('-','')+'-'+Math.random().toString(36).slice(2,6).toUpperCase();
-           d.set('reference',ref);
-           d.set('subject',(d.get('request_type')==='Quote'?'QUOTE REQUEST':'BOOKING REQUEST')+' | '+ref+' | '+(d.get('name')||'Guest'));
-       const response=await fetch('https://api.web3forms.com/submit',{method:'POST',body:d});
+       const payload=Object.fromEntries(fields.map(k=>[k,String(d.get(k)||'')]));
+       payload.request_type=requestType;payload.consent=String(d.get('consent')||'');
+       const fingerprint=JSON.stringify(payload);
+       if(!pendingId||pendingFingerprint!==fingerprint){pendingId=crypto.randomUUID();pendingFingerprint=fingerprint;}
+       payload.request_id=pendingId;payload.token=token;
+       const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
        const result=await response.json();
-       if(!response.ok || !result.success) throw new Error(result.message||'Submission failed');
-       form.reset();
-       status.className='form-status success';
-       status.innerHTML=lang==='es'
-         ? '<strong>¡Gracias! Hemos recibido tu solicitud.</strong><br>El equipo de Stellar Routes revisará los detalles de tu viaje y se comunicará contigo pronto para confirmar disponibilidad y proporcionar tu cotización.'
-         : '<strong>Thank You — Your Request Has Been Received.</strong><br>The Stellar Routes team will review your trip details and contact you shortly to confirm availability and provide your quote.';
-       status.scrollIntoView({behavior:'smooth',block:'center'});
+       if(!response.ok||!result.success||typeof result.reference!=='string'||!/^SR-WEB-[A-F0-9]{32}$/.test(result.reference)){
+         if(result.error==='verification_failed')throw new Error('verification_failed');
+         if(result.error==='invalid_request')throw new Error('invalid_request');
+         throw new Error('intake_failed');
+       }
+       savedRef=result.reference;
+       // Keep the existing Web3Forms email notification channel after confirmed database receipt.
+       // The CAPTCHA token must never be forwarded to the email provider.
+       d.delete('cf-turnstile-response');d.set('reference',savedRef);
+       d.set('request_type',requestType);
+       d.set('subject',(requestType==='Quote'?'QUOTE REQUEST':'BOOKING REQUEST')+' | '+savedRef+' | '+(d.get('name')||'Guest'));
+       let notified=false;
+       try{
+         const mail=await fetch('https://api.web3forms.com/submit',{method:'POST',body:d,signal:AbortSignal.timeout(15000)});
+         const mailResult=await mail.json();notified=mail.ok&&mailResult.success===true;
+       }catch{}
+       // A saved request remains successful even if the secondary email channel fails.
+       pendingId=null;pendingFingerprint=null;form.reset();
+       const displayLang=currentLang();
+       const received=displayLang==='es'?'¡Gracias! Hemos recibido tu solicitud. Referencia: ':'Thank you — your request has been received. Reference: ';
+       const next=displayLang==='es'?' Revisaremos tu solicitud y te contactaremos para confirmar disponibilidad y cotización.':' Our team will review your trip and contact you to confirm availability and provide your quote.';
+       const warning=displayLang==='es'?' El aviso por correo no pudo confirmarse; tu solicitud está guardada. No necesitas enviarla otra vez.':' Email notification could not be confirmed; your request is saved. You do not need to resubmit.';
+       message(received+savedRef+next+(notified?'':warning),'success');
      }catch(err){
-       status.className='form-status error';
-       status.textContent=lang==='es'?'No pudimos enviar tu solicitud. Por favor intenta nuevamente o contáctanos en info@stellarroutes.com.':'We could not send your request. Please try again or contact us at info@stellarroutes.com.';
-     }finally{btn.disabled=false;btn.textContent=original;}
+       const displayLang=currentLang();
+       if(savedRef){message((displayLang==='es'?'Solicitud guardada. Referencia: ':'Request saved. Reference: ')+savedRef,'success');}
+       else if(err.message==='verification_failed')message(displayLang==='es'?'La verificación expiró o no fue válida. Intenta nuevamente.':'Security verification expired or failed. Please try again.','error');
+       else if(err.message==='invalid_request')message(displayLang==='es'?'Revisa los datos, la fecha, la cantidad de pasajeros y el consentimiento.':'Please check your details, pickup date, passenger count, and consent.','error');
+       else message(displayLang==='es'?'No pudimos confirmar la recepción. Intenta nuevamente con los mismos datos o contáctanos en info@stellarroutes.com.':'We could not confirm receipt. Please retry with the same details or contact info@stellarroutes.com.','error');
+     }finally{resetCaptcha();busy=false;btn.disabled=false;btn.textContent=currentLang()==='es'?'Solicitar Reserva →':'Request Reservation →';}
    });
  }
 
