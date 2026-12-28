@@ -80,10 +80,10 @@ document.addEventListener('DOMContentLoaded',()=>{
        payload.request_type=requestType;payload.consent=String(d.get('consent')||'');
        const fingerprint=JSON.stringify(payload);
        if(!pendingId||pendingFingerprint!==fingerprint){pendingId=crypto.randomUUID();pendingFingerprint=fingerprint;}
-       payload.request_id=pendingId;payload.token=token;
+       payload.request_id=pendingId;payload.token=token;payload.reference_format="short-v1";
        const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
        const result=await response.json();
-       if(!response.ok||!result.success||typeof result.reference!=='string'||!/^SR-WEB-[A-F0-9]{32}$/.test(result.reference)){
+       if(!response.ok||!result.success||typeof result.reference!=='string'||!/^(?:SR-WEB-[A-F0-9]{32}|SR-W-[0-9]{4,})$/.test(result.reference)){
          if(result.error==='verification_failed')throw new Error('verification_failed');
          if(result.error==='invalid_request')throw new Error('invalid_request');
          throw new Error('intake_failed');
